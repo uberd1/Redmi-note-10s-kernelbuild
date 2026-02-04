@@ -1,0 +1,90 @@
+name: Build Rosemary Kernel (MTK)
+
+on:
+  workflow_dispatch: # Позволяет запускать сборку кнопкой
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04 # Используем Ubuntu 22.04 (стабильно для Android 13)
+
+    steps:
+    - name: 1. Настройка окружения
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y git make bc bison flex libssl-dev build-essential curl unzip \
+        gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi python3 libelf-dev python-is-python3
+
+    - name: 2. Скачивание исходников ядра
+      run: |
+        # Скачиваем ядро ViP3R, ветка lineage-20
+        git clone --depth=1 https://github.com/ViP3R-KERNELs/kernel_xiaomi_mt6785 -b lineage-20 kernel
+      
+    - name: 3. Скачивание Компилятора (ZyC Clang 15)
+      run: |
+        # Для MTK и Android 13 лучше взять проверенный Clang 15 (он стабильнее, чем 19)
+        git clone --depth=1 https://github.com/ZyCromerZ/Clang -b 15 clang
+
+    - name: 4. Скачивание AnyKernel3
+      run: |
+        # Скачиваем универсальный упаковщик
+        git clone https://github.com/Osm0sis/AnyKernel3 AnyKernel3
+
+    - name: 5. Компиляция Ядра
+      run: |
+        cd kernel
+        
+        # --- НАСТРОЙКИ ---
+        export CLANG_PATH=$GITHUB_WORKSPACE/clang/bin
+        export PATH=${CLANG_PATH}:${PATH}
+        export ARCH=arm64
+        export SUBARCH=arm64
+        export CROSS_COMPILE=aarch64-linux-gnu-
+        export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+        export KBUILD_BUILD_USER="Misha"
+        export KBUILD_BUILD_HOST="GitHub-Cloud"
+
+        # --- АВТОПОИСК КОНФИГА (Самая умная часть) ---
+        # Ищем файл конфига, в названии которого есть rosemary
+        DEFCONFIG_FILE=$(find arch/arm64/configs -name "*rosemary*defconfig" | head -n 1)
+        
+        # Обрезаем путь, чтобы получить чистое имя (например rosemary_user_defconfig)
+        DEFCONFIG=$(basename $DEFCONFIG_FILE)
+        
+        echo "✅ Найден конфиг: $DEFCONFIG"
+
+        # --- СБОРКА ---
+        echo "Применяем конфиг..."
+        make O=out CC=clang $DEFCONFIG
+        
+        echo "Старт компиляции..."
+        make O=out CC=clang \
+             AS=llvm-as NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+             -j$(nproc --all) \
+             Image.gz-dtb
+        
+        # Проверка
+        if [ ! -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+             echo "❌ ОШИБКА: Файл ядра не создан!"
+             exit 1
+        fi
+        
+        echo "✅ Ядро успешно собрано!"
+
+    - name: 6. Упаковка в ZIP
+      run: |
+        cd AnyKernel3
+        # Копируем полученное ядро
+        # В MTK важно назвать файл так, как ждет скрипт прошивки. 
+        # Универсальный AnyKernel ищет zImage или Image.gz-dtb
+        cp ../kernel/out/arch/arm64/boot/Image.gz-dtb ./zImage
+        cp ../kernel/out/arch/arm64/boot/Image.gz-dtb ./Image.gz-dtb
+        
+        # Создаем архив
+        zip -r9 Rosemary-Kernel-MTK.zip * -x .git README.md *placeholder
+    
+    - name: 7. Загрузка результата
+      uses: actions/upload-artifact@v4
+      with:
+        name: My-Rosemary-Kernel
+        path: AnyKernel3/Rosemary-Kernel-MTK.zip
