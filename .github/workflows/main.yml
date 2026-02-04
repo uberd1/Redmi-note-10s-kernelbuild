@@ -1,11 +1,11 @@
-name: Build Rosemary Kernel (MTK)
+name: Build Rosemary Kernel (MTK Fixed)
 
 on:
-  workflow_dispatch: # Позволяет запускать сборку кнопкой
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04 # Используем Ubuntu 22.04 (стабильно для Android 13)
+    runs-on: ubuntu-22.04
 
     steps:
     - name: 1. Настройка окружения
@@ -14,28 +14,33 @@ jobs:
         sudo apt-get install -y git make bc bison flex libssl-dev build-essential curl unzip \
         gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi python3 libelf-dev python-is-python3
 
-    - name: 2. Скачивание исходников ядра
+    - name: 2. Скачивание исходников ядра (ViP3R / Lineage-20)
       run: |
-        # Скачиваем ядро ViP3R, ветка lineage-20
         git clone --depth=1 https://github.com/ViP3R-KERNELs/kernel_xiaomi_mt6785 -b lineage-20 kernel
-      
-    - name: 3. Скачивание Компилятора (ZyC Clang 15)
+
+    - name: 3. Скачивание Google Clang 14 (Официальный для Android 13)
       run: |
-        # Для MTK и Android 13 лучше взять проверенный Clang 15 (он стабильнее, чем 19)
-        git clone --depth=1 https://github.com/ZyCromerZ/Clang -b 15 clang
+        mkdir clang
+        cd clang
+        # Скачиваем архив напрямую у Google, он никогда не удалится
+        wget https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-13.0.0_r1/clang-r450784d.tar.gz
+        tar -xzf clang-r450784d.tar.gz
+        cd ..
 
     - name: 4. Скачивание AnyKernel3
       run: |
-        # Скачиваем универсальный упаковщик
         git clone https://github.com/Osm0sis/AnyKernel3 AnyKernel3
 
     - name: 5. Компиляция Ядра
       run: |
         cd kernel
         
-        # --- НАСТРОЙКИ ---
+        # --- ПУТИ К КОМПИЛЯТОРУ ---
         export CLANG_PATH=$GITHUB_WORKSPACE/clang/bin
         export PATH=${CLANG_PATH}:${PATH}
+        export LD_LIBRARY_PATH=$GITHUB_WORKSPACE/clang/lib64:$LD_LIBRARY_PATH
+        
+        # --- ПЕРЕМЕННЫЕ СБОРКИ ---
         export ARCH=arm64
         export SUBARCH=arm64
         export CROSS_COMPILE=aarch64-linux-gnu-
@@ -44,47 +49,50 @@ jobs:
         export KBUILD_BUILD_USER="Misha"
         export KBUILD_BUILD_HOST="GitHub-Cloud"
 
-        # --- АВТОПОИСК КОНФИГА (Самая умная часть) ---
-        # Ищем файл конфига, в названии которого есть rosemary
+        # --- ПОИСК КОНФИГА ---
         DEFCONFIG_FILE=$(find arch/arm64/configs -name "*rosemary*defconfig" | head -n 1)
-        
-        # Обрезаем путь, чтобы получить чистое имя (например rosemary_user_defconfig)
         DEFCONFIG=$(basename $DEFCONFIG_FILE)
-        
         echo "✅ Найден конфиг: $DEFCONFIG"
 
         # --- СБОРКА ---
         echo "Применяем конфиг..."
-        make O=out CC=clang $DEFCONFIG
+        # Для Google Clang 14 используем LLVM=1 (MTK это любит на новых ядрах)
+        make O=out CC=clang LLVM=1 LLVM_IAS=1 $DEFCONFIG
         
         echo "Старт компиляции..."
         make O=out CC=clang \
-             AS=llvm-as NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+             LLVM=1 LLVM_IAS=1 \
+             AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
              -j$(nproc --all) \
              Image.gz-dtb
         
-        # Проверка
+        # Проверка (вдруг собралось просто Image.gz)
         if [ ! -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
-             echo "❌ ОШИБКА: Файл ядра не создан!"
-             exit 1
+             echo "⚠️ Image.gz-dtb не найден, ищем просто Image.gz..."
+             if [ -f "out/arch/arm64/boot/Image.gz" ]; then
+                 echo "✅ Найден Image.gz! Используем его."
+             else
+                 echo "❌ ОШИБКА: Файл ядра не создан!"
+                 exit 1
+             fi
         fi
         
-        echo "✅ Ядро успешно собрано!"
+        echo "✅ УСПЕХ!"
 
-    - name: 6. Упаковка в ZIP
+    - name: 6. Упаковка
       run: |
         cd AnyKernel3
-        # Копируем полученное ядро
-        # В MTK важно назвать файл так, как ждет скрипт прошивки. 
-        # Универсальный AnyKernel ищет zImage или Image.gz-dtb
-        cp ../kernel/out/arch/arm64/boot/Image.gz-dtb ./zImage
-        cp ../kernel/out/arch/arm64/boot/Image.gz-dtb ./Image.gz-dtb
+        # Если есть Image.gz-dtb, берем его, если нет - просто Image.gz
+        if [ -f "../kernel/out/arch/arm64/boot/Image.gz-dtb" ]; then
+            cp ../kernel/out/arch/arm64/boot/Image.gz-dtb ./zImage
+        else
+            cp ../kernel/out/arch/arm64/boot/Image.gz ./zImage
+        fi
         
-        # Создаем архив
-        zip -r9 Rosemary-Kernel-MTK.zip * -x .git README.md *placeholder
+        zip -r9 Rosemary-NetHunter.zip * -x .git README.md *placeholder
     
-    - name: 7. Загрузка результата
+    - name: 7. Загрузка файла
       uses: actions/upload-artifact@v4
       with:
         name: My-Rosemary-Kernel
-        path: AnyKernel3/Rosemary-Kernel-MTK.zip
+        path: AnyKernel3/Rosemary-NetHunter.zip
